@@ -507,14 +507,15 @@
       </div>
 
       <div class="form-group">
-        <label for="regPassword">Password *</label>
+        <label for="regPassword">Password * (Min 8 characters)</label>
         <div class="input-wrapper">
           <span class="input-icon">🔒</span>
           <input 
             type="password" 
             id="regPassword" 
             class="input-field" 
-            placeholder="Create strong password" 
+            placeholder="Create strong password (min 8 characters)" 
+            minlength="8"
             required 
             autocomplete="new-password" 
           />
@@ -591,6 +592,12 @@
       if (!termsAccepted) {
         msg.style.color = 'var(--color-danger)';
         msg.textContent = 'Please accept the Terms & Conditions to register.';
+        return;
+      }
+
+      if (password.length < 8) {
+        msg.style.color = 'var(--color-danger)';
+        msg.textContent = 'Password must be at least 8 characters.';
         return;
       }
 

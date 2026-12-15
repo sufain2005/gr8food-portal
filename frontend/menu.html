@@ -1812,8 +1812,8 @@
         </div>
 
         <div style="margin-bottom: 12px;">
-          <label style="font-size: 12.5px; font-weight: 700; color: var(--color-olive);">New Password (Optional)</label>
-          <input type="password" id="profileNewPasswordInput" placeholder="Leave blank to keep existing password" style="width: 100%; padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 13.5px;" />
+          <label style="font-size: 12.5px; font-weight: 700; color: var(--color-olive);">New Password (Optional, min 8 chars)</label>
+          <input type="password" id="profileNewPasswordInput" minlength="8" placeholder="Leave blank to keep existing password" style="width: 100%; padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 13.5px;" />
         </div>
 
         <div style="margin-bottom: 16px;" id="currentPasswordWrap">
@@ -2320,33 +2320,25 @@
         return `${dish ? dish.name : 'Dish'} x ${cart[id]}`;
       });
 
-      const subtotal = dishIds.reduce((sum, id) => {
-        const dish = menuItems.find(m => m.id === parseInt(id, 10));
-        return sum + (dish ? Number(dish.price) * cart[id] : 0);
-      }, 0);
-
-      const delFee = mode === 'Delivery to Home' ? currentDeliveryFee : 0;
-      const total = subtotal + delFee;
+      const cartItems = dishIds.map(id => ({
+        id: parseInt(id, 10),
+        quantity: cart[id]
+      }));
 
       btn.disabled = true;
       btn.textContent = 'Transmitting Order to Kitchen...';
       msg.textContent = '';
 
       try {
-        const custName = currentUser ? (currentUser.full_name || currentUser.username || 'Guest Customer') : 'Guest Customer';
-        const custUsername = currentUser ? (currentUser.username || 'guest') : 'guest';
+        const custName = currentUser ? (currentUser.full_name || currentUser.username || 'Customer') : 'Customer';
 
         const res = await fetch(`${API}/orders`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             customer: custName,
-            username: custUsername,
+            cartItems,
             items: orderItems,
-            foodSubtotal: subtotal,
-            deliveryFee: delFee,
-            distanceKm: currentDistanceKm,
-            total,
             dineOption: mode,
             paymentMode,
             transactionId: utr || (paymentMode === 'Cash' ? 'Cash' : 'N/A'),
@@ -2830,6 +2822,12 @@
       const avatarSrc = document.getElementById('profileModalAvatarImg').src;
       const msg = document.getElementById('profileSaveMsg');
       const btn = document.getElementById('btnSaveProfile');
+
+      if (newPassword && newPassword.length < 8) {
+        msg.style.color = 'var(--color-danger)';
+        msg.textContent = 'New password must be at least 8 characters.';
+        return;
+      }
 
       btn.disabled = true;
       btn.textContent = 'Saving Changes...';

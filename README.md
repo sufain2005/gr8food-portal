@@ -1,76 +1,53 @@
 # 🍴 gr8food portal
 
 > **Artisan Dining & Fast Delivery Platform**  
-> A full-stack food ordering and operations management system featuring an interactive customer menu, cart, real-time delivery fee calculations, and an administrative dashboard.
+> A full-stack food ordering and operations management system featuring an interactive customer menu, cart, server-verified delivery pricing, and an administrative kitchen dashboard.
 
 ---
 
 ## 🌟 Overview
 
-gr8food portal is designed to provide a seamless dining experience for customers and a smooth management interface for kitchen staff and administrators.
-
-* **Customer Portal**: Browse delicious artisan dishes, customize orders, and place delivery requests.
-* **Admin Dashboard**: Manage menu items, track real-time orders, monitor kitchen operations, and adjust restaurant settings.
-* **Security & Auth Guard**: Role-based access control ensuring customers and staff only access their designated views.
+* **Customer Portal**: Browse dishes, manage orders, calculate delivery fees, and track live kitchen preparation.
+* **Admin Dashboard**: Manage menu items and stock, accept/reject orders, track revenue, and view customer directory records.
 
 ---
 
-## 💡 The Challenge & How It Was Solved
+## 🔒 Security
 
-### 🧩 The Problem
-When testing the live portal (`gr8food-portal.onrender.com`), visiting the login page would sometimes open with the administrator's credentials (`username` and `password`) already filled in and "stitched" into the input boxes.
-
-At first glance, it looked as if the admin credentials might be hardcoded into the site and visible to anyone receiving the link. 
-
-In reality:
-* Modern browsers (like Google Chrome and Microsoft Edge) aggressively search for login inputs (`autocomplete="username"`, `type="password"`) and automatically inject whatever credentials the site owner previously saved on their computer.
-* However, having saved credentials automatically appear on page load poses a visual and privacy risk, creating confusion when sharing links or testing on shared devices.
-
-### 🛠️ The Solution (Simple & Humanized)
-We updated the login system to enforce a **clean-slate policy** so the form opens completely blank for everyone, without deleting or breaking any existing login logic:
-
-1. **Autofill Deflection**: Added `autocomplete="off"` and decoy helper inputs that deflect aggressive browser password managers from latching onto the main fields.
-2. **Read-Only Gatekeeper**: The input fields load with an initial `readonly` state. Browsers refuse to auto-inject saved passwords into read-only fields on page load. The very moment a real person clicks, taps, or focuses on the box, the attribute is removed seamlessly so they can type normally.
-3. **Clean-Slate Reset Routine**: Added a lightweight startup script that automatically clears input values on page load, browser back/forward navigation (`pageshow`), and DOM initialization.
-4. **Clean Visuals**: Normalized browser autofill styles to prevent unwanted blue background flashes.
-
-**Result**: Every person opening the link receives a pristine, 100% blank, and secure sign-in page.
+* **Token-Based Login (`JWT`)**: Signing in issues a short-lived HS256 JSON Web Token signed with `JWT_SECRET`. Protected frontend requests send `Authorization: Bearer <token>` and the server verifies the signature on every protected route.
+* **Password Hashing (`bcryptjs`)**: Passwords (minimum 8 characters) are salted and hashed with bcrypt (cost factor 12) on registration and password updates, and verified with `bcrypt.compare` on login and emergency unlock.
+* **Role & Ownership Checks**: Admin endpoints enforce `req.user.role === 'admin'` from the verified token (`requireAdminAuth`), while customer order and profile endpoints (`requireAuth`) restrict access to the authenticated user's own records.
+* **Server-Side Pricing**: Order subtotals, delivery fees, and grand totals are computed on the server from authoritative menu prices and delivery distance rather than trusting client-submitted totals.
 
 ---
 
 ## 🚀 Tech Stack
 
-* **Frontend**: Vanilla HTML5, CSS3 (Modern Earthy Cream & Muted Khaki Palette), JavaScript (ES6+)
-* **Backend**: Node.js, Express.js
-* **Storage**: Local JSON database store (`gr8food_db.json`) with optional PostgreSQL database integration
+* **Frontend**: Vanilla HTML5, CSS3, JavaScript (ES6+)
+* **Backend**: Node.js, Express.js, `jsonwebtoken`, `bcryptjs`
+* **Storage**: Local JSON store (`backend/data/gr8food_db.json`, gitignored) or PostgreSQL via `DATABASE_URL`
 * **Deployment**: Hosted on Render
 
 ---
 
 ## 💻 Running Locally
 
-### 1. Clone or Open the Repository
-```bash
-git clone https://github.com/sufain2005/gr8food-portal.git
-cd gr8food-portal
-```
-
-### 2. Install Backend Dependencies
+### 1. Install Backend Dependencies
 ```bash
 cd backend
 npm install
+```
+
+### 2. Configure Environment Variables
+Set the following in `backend/.env` (and in Render's **Environment** settings for deployment):
+```env
+PORT=5000
+JWT_SECRET=your_long_random_secret_here
+ADMIN_INIT_PASSWORD=your_strong_admin_password
 ```
 
 ### 3. Start the Server
 ```bash
 npm start
 ```
-The server will start on port `5000` (or the port defined in your `.env`).
-
-### 4. Open the Application
 Visit `http://localhost:5000` in your browser.
-
----
-
-## 📄 License
-This project is for gr8food portal operations and dining management.

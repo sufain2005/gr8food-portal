@@ -861,8 +861,8 @@
               </div>
 
               <div class="form-group">
-                <label>New Password (Optional)</label>
-                <input type="password" id="adminNewPassword" class="admin-input" placeholder="Leave blank to keep current">
+                <label>New Password (Optional, min 8 chars)</label>
+                <input type="password" id="adminNewPassword" class="admin-input" minlength="8" placeholder="Leave blank to keep current">
               </div>
 
               <div class="form-group">
@@ -2066,6 +2066,9 @@
       const currentPassword = document.getElementById('adminCurrentPassword').value.trim();
       const newPassword = document.getElementById('adminNewPassword').value.trim();
 
+      if (newPassword && newPassword.length < 8) {
+        return showToast('New password must be at least 8 characters', true);
+      }
       if (newPassword && !currentPassword) {
         return showToast('Please enter your Current Password', true);
       }

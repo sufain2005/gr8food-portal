@@ -986,6 +986,38 @@ app.put('/api/settings', requireAdminAuth, async (req, res) => {
 });
 
 // ================= REAL DISTANCE & DELIVERY PRICING CALCULATION =================
+async function computeDeliveryQuote(customerAddress, restaurantAddress) {
+  const safeCustAddress = String(customerAddress || '').trim().substring(0, 300);
+  const restAddress = (restaurantAddress && typeof restaurantAddress === 'string' && restaurantAddress.trim())
+    || (dbStore.settings && dbStore.settings.restaurantAddress)
+    || 'Brigade Road, Central Bangalore, Karnataka 560001';
+
+  const ratePerKm = (dbStore.settings && dbStore.settings.deliveryRatePerKm) || 9.0;
+  const minFee = (dbStore.settings && dbStore.settings.minDeliveryFee) || 18.0;
+
+  let distanceKm = 0;
+  const [geoCust, geoRest] = await Promise.all([
+    geocodeAddress(safeCustAddress),
+    geocodeAddress(restAddress)
+  ]);
+
+  if (geoCust && geoRest) {
+    const rawDist = haversineDistance(geoRest.lat, geoRest.lon, geoCust.lat, geoCust.lon);
+    distanceKm = Math.max(0.8, Math.round(rawDist * 1.25 * 10) / 10);
+  } else {
+    let hash = 0;
+    for (let i = 0; i < safeCustAddress.length; i++) {
+      hash = ((hash << 5) - hash) + safeCustAddress.charCodeAt(i);
+      hash |= 0;
+    }
+    const pseudoKm = 1.8 + (Math.abs(hash) % 42) / 10; // 1.8 to 5.9 km
+    distanceKm = Math.round(pseudoKm * 10) / 10;
+  }
+
+  const deliveryFee = Math.max(minFee, Math.round(distanceKm * ratePerKm));
+  return { distanceKm, deliveryFee, ratePerKm, restaurantAddress: restAddress, customerAddress: safeCustAddress };
+}
+
 app.post('/api/calculate-distance', async (req, res) => {
   try {
     const { customerAddress, restaurantAddress } = req.body;
@@ -994,49 +1026,13 @@ app.post('/api/calculate-distance', async (req, res) => {
       return res.status(400).json({ error: 'Customer address is required' });
     }
 
-    const safeCustAddress = customerAddress.trim().substring(0, 300);
-
-    const restAddress = (restaurantAddress && typeof restaurantAddress === 'string' && restaurantAddress.trim()) 
-      || (dbStore.settings && dbStore.settings.restaurantAddress) 
-      || 'Brigade Road, Central Bangalore, Karnataka 560001';
-
-    const ratePerKm = (dbStore.settings && dbStore.settings.deliveryRatePerKm) || 9.0;
-    const minFee = (dbStore.settings && dbStore.settings.minDeliveryFee) || 18.0;
-
-    let distanceKm = 0;
-    
-    // Attempt real geocoding for coordinates
-    const [geoCust, geoRest] = await Promise.all([
-      geocodeAddress(safeCustAddress),
-      geocodeAddress(restAddress)
-    ]);
-
-    if (geoCust && geoRest) {
-      const rawDist = haversineDistance(geoRest.lat, geoRest.lon, geoCust.lat, geoCust.lon);
-      // Realistic road route multiplier 1.25
-      distanceKm = Math.max(0.8, Math.round(rawDist * 1.25 * 10) / 10);
-    } else {
-      // Deterministic realistic fallback distance calculation based on address text characteristics
-      let hash = 0;
-      for (let i = 0; i < safeCustAddress.length; i++) {
-        hash = ((hash << 5) - hash) + safeCustAddress.charCodeAt(i);
-        hash |= 0;
-      }
-      const pseudoKm = 1.8 + (Math.abs(hash) % 42) / 10; // 1.8 to 5.9 km
-      distanceKm = Math.round(pseudoKm * 10) / 10;
-    }
-
-    const deliveryFee = Math.max(minFee, Math.round(distanceKm * ratePerKm));
+    const quote = await computeDeliveryQuote(customerAddress, restaurantAddress);
 
     return res.json({
       success: true,
-      distanceKm,
-      deliveryFee,
-      ratePerKm,
-      restaurantAddress: restAddress,
-      customerAddress: safeCustAddress,
-      formatted: `${distanceKm} km`,
-      message: `Calculated ${distanceKm} km from kitchen (${restAddress})`
+      ...quote,
+      formatted: `${quote.distanceKm} km`,
+      message: `Calculated ${quote.distanceKm} km from kitchen (${quote.restaurantAddress})`
     });
   } catch (err) {
     console.error('Failed to calculate distance:', err.message); res.status(500).json({ error: 'Failed to calculate distance. Please try again.' });
@@ -1060,8 +1056,8 @@ app.post('/api/register', authLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Username must be 3-30 characters (letters, numbers, underscore, hyphen only)' });
   }
 
-  if (String(password).length < 4) {
-    return res.status(400).json({ error: 'Password must be at least 4 characters' });
+  if (String(password).length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
   }
 
   if (safeEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
@@ -1437,11 +1433,8 @@ app.post('/api/orders', requireAuth, async (req, res) => {
   try {
     const { 
       customer, 
+      cartItems,
       items, 
-      total, 
-      foodSubtotal,
-      deliveryFee,
-      distanceKm,
       dineOption, 
       paymentMode, 
       transactionId, 
@@ -1453,19 +1446,10 @@ app.post('/api/orders', requireAuth, async (req, res) => {
 
     const customerUsername = String(req.user.username || '').trim().toLowerCase();
     const customerName = (customer || customerUsername || 'Customer').toString().trim().substring(0, 150);
-    const itemsFormatted = Array.isArray(items) ? items.join(', ') : (items || '').toString();
     const safeBillPreference = (billPreference && String(billPreference).trim()) || 'Soft Copy';
-    
-    if (!itemsFormatted || itemsFormatted.trim().length === 0) {
-      return res.status(400).json({ error: 'Order must contain at least one dish' });
-    }
+    const safeDineOption = ['Delivery to Home', 'Takeaway Parcel', 'Dine-In'].includes(dineOption) ? dineOption : 'Dine-In';
 
-    const finalTotal = Math.max(0, Number(total || 0));
-    const subtotal = Math.max(0, Number(foodSubtotal || finalTotal));
-    const delFee = Math.max(0, Number(deliveryFee || 0));
-    const dist = Math.max(0, Number(distanceKm || 0));
-
-    if (dineOption === 'Delivery to Home') {
+    if (safeDineOption === 'Delivery to Home') {
       if (!deliveryAddress || String(deliveryAddress).trim().length < 3) {
         return res.status(400).json({ error: 'Please provide a valid delivery address.' });
       }
@@ -1474,6 +1458,80 @@ app.post('/api/orders', requireAuth, async (req, res) => {
       }
     }
 
+    // Fetch authoritative menu catalog from DB/store so browser prices can never be spoofed
+    let menuCatalog = [];
+    if (isDbConnected) {
+      const menuRes = await pool.query('SELECT id, name, price, COALESCE(is_available, true) AS is_available FROM menu');
+      menuCatalog = menuRes.rows;
+    } else {
+      menuCatalog = dbStore.menu || [];
+    }
+
+    // Parse requested items (prefer structured cartItems: [{ id, quantity }], fallback to "Dish Name x Qty")
+    const requestedEntries = [];
+    if (Array.isArray(cartItems) && cartItems.length > 0) {
+      for (const entry of cartItems) {
+        const id = parseInt(entry && entry.id, 10);
+        const qty = parseInt(entry && entry.quantity, 10);
+        if (!Number.isInteger(id) || !Number.isInteger(qty) || qty < 1 || qty > 100) {
+          return res.status(400).json({ error: 'Invalid dish or quantity in order' });
+        }
+        const dish = menuCatalog.find(m => Number(m.id) === id);
+        if (!dish) {
+          return res.status(400).json({ error: 'One or more ordered dishes do not exist in the menu' });
+        }
+        if (dish.is_available === false) {
+          return res.status(400).json({ error: `${dish.name} is currently out of stock` });
+        }
+        requestedEntries.push({ dish, qty });
+      }
+    } else {
+      const rawItems = Array.isArray(items)
+        ? items
+        : (typeof items === 'string' && items.trim() ? items.split(',') : []);
+      if (rawItems.length === 0) {
+        return res.status(400).json({ error: 'Order must contain at least one dish' });
+      }
+      for (const raw of rawItems) {
+        const text = String(raw || '').trim();
+        if (!text) continue;
+        const match = text.match(/^(.+?)\s*x\s*(\d+)$/i);
+        const dishName = (match ? match[1] : text).trim().toLowerCase();
+        const qty = match ? parseInt(match[2], 10) : 1;
+        if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+          return res.status(400).json({ error: 'Invalid quantity in order' });
+        }
+        const dish = menuCatalog.find(m => String(m.name || '').trim().toLowerCase() === dishName);
+        if (!dish) {
+          return res.status(400).json({ error: 'One or more ordered dishes do not exist in the menu' });
+        }
+        if (dish.is_available === false) {
+          return res.status(400).json({ error: `${dish.name} is currently out of stock` });
+        }
+        requestedEntries.push({ dish, qty });
+      }
+    }
+
+    if (requestedEntries.length === 0) {
+      return res.status(400).json({ error: 'Order must contain at least one dish' });
+    }
+
+    // Server-side subtotal, delivery fee, and grand total calculation
+    const subtotal = Math.round(
+      requestedEntries.reduce((sum, { dish, qty }) => sum + (Number(dish.price) * qty), 0) * 100
+    ) / 100;
+    const canonicalItemsList = requestedEntries.map(({ dish, qty }) => `${dish.name} x ${qty}`);
+    const itemsFormatted = canonicalItemsList.join(', ');
+
+    let delFee = 0;
+    let dist = 0;
+    if (safeDineOption === 'Delivery to Home') {
+      const quote = await computeDeliveryQuote(deliveryAddress);
+      delFee = quote.deliveryFee;
+      dist = quote.distanceKm;
+    }
+
+    const finalTotal = Math.round((subtotal + delFee) * 100) / 100;
     const paymentStatus = paymentMode === 'Online' ? 'Pending Verification' : 'Cash on Delivery';
 
     if (isDbConnected) {
@@ -1490,7 +1548,7 @@ app.post('/api/orders', requireAuth, async (req, res) => {
           payment_status, delivery_address, delivery_phone, delivery_notes, 
           total_price, food_subtotal, delivery_fee, distance_km, status, bill_preference, is_first_order, created_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'Pending', $15, $16, NOW()) RETURNING *`,
-        [customerName, customerUsername, itemsFormatted, dineOption || 'Dine-In', paymentMode || 'Online', transactionId || null, paymentStatus, deliveryAddress || null, deliveryPhone || null, deliveryNotes || null, finalTotal, subtotal, delFee, dist, safeBillPreference, isFirstOrder]
+        [customerName, customerUsername, itemsFormatted, safeDineOption, paymentMode || 'Online', transactionId || null, paymentStatus, deliveryAddress || null, deliveryPhone || null, deliveryNotes || null, finalTotal, subtotal, delFee, dist, safeBillPreference, isFirstOrder]
       );
 
       const savedOrder = result.rows[0];
@@ -1520,9 +1578,9 @@ app.post('/api/orders', requireAuth, async (req, res) => {
         customer: customerName,
         customer_name: customerName,
         customer_username: customerUsername,
-        items: Array.isArray(items) ? items : [itemsFormatted],
-        dineOption: dineOption || 'Dine-In',
-        dine_option: dineOption || 'Dine-In',
+        items: canonicalItemsList,
+        dineOption: safeDineOption,
+        dine_option: safeDineOption,
         paymentMode: paymentMode || 'Online',
         transactionId: transactionId || 'N/A',
         paymentStatus,
@@ -2056,6 +2114,9 @@ app.put('/api/admin/profile', requireAdminAuth, async (req, res) => {
 
       let finalPassword = adminObj.password;
       if (newPassword && String(newPassword).trim() !== '') {
+        if (String(newPassword).trim().length < 8) {
+          return res.status(400).json({ error: 'New password must be at least 8 characters' });
+        }
         if (!currentPassword || !(await bcrypt.compare(String(currentPassword), adminObj.password || ''))) {
           return res.status(401).json({ error: 'Current password is incorrect' });
         }
@@ -2096,6 +2157,9 @@ app.put('/api/admin/profile', requireAdminAuth, async (req, res) => {
       if (!adminObj) return res.status(404).json({ error: 'Admin account not found' });
 
       if (newPassword && String(newPassword).trim() !== '') {
+        if (String(newPassword).trim().length < 8) {
+          return res.status(400).json({ error: 'New password must be at least 8 characters' });
+        }
         if (!currentPassword || !(await bcrypt.compare(String(currentPassword), adminObj.password || ''))) {
           return res.status(401).json({ error: 'Current password is incorrect' });
         }
@@ -2173,6 +2237,9 @@ app.put('/api/user/profile', requireAuth, async (req, res) => {
 
       let finalPassword = userObj.password;
       if (newPassword && String(newPassword).trim() !== '') {
+        if (String(newPassword).trim().length < 8) {
+          return res.status(400).json({ error: 'New password must be at least 8 characters' });
+        }
         if (!currentPassword || !(await bcrypt.compare(String(currentPassword), userObj.password || ''))) {
           return res.status(401).json({ error: 'Current password is incorrect' });
         }
@@ -2219,6 +2286,9 @@ app.put('/api/user/profile', requireAuth, async (req, res) => {
       if (!userObj) return res.status(404).json({ error: 'User not found' });
 
       if (newPassword && String(newPassword).trim() !== '') {
+        if (String(newPassword).trim().length < 8) {
+          return res.status(400).json({ error: 'New password must be at least 8 characters' });
+        }
         if (!currentPassword || !(await bcrypt.compare(String(currentPassword), userObj.password || ''))) {
           return res.status(401).json({ error: 'Current password is incorrect' });
         }
